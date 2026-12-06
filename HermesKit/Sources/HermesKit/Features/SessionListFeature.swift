@@ -589,6 +589,10 @@ public struct SessionListFeature {
     case settings(PresentationAction<SettingsFeature.Action>)
     /// Open the Archived sessions sheet (from the top-trailing menu).
     case archivedButtonTapped
+    /// The nav bar's server button (multi-server): the parent presents the server
+    /// switcher sheet. The list itself holds NO server-directory state — `AppFeature`
+    /// owns it (zero blast radius on the list's state assertions).
+    case serverSwitcherButtonTapped
     case archived(PresentationAction<ArchivedSessionsFeature.Action>)
     // MARK: Profiles
     /// Switch the active profile (persist, reset list UI, refetch the scoped session list).
@@ -719,6 +723,8 @@ public struct SessionListFeature {
       /// but NOT sent — used by the push "Ask agent to install" flow so the user reviews + sends.
       case createSession(initialComposerText: String?)
       case disconnect
+      /// The nav bar's server button: present the server switcher sheet.
+      case serverSwitcherTapped
       /// The user confirmed archiving this session (the optimistic removal + PATCH follow).
       /// Emitted FIRST so the parent can tear the live-chat slot down when it matches — a
       /// detached slot's socket must not keep streaming into a now-archived session.
@@ -1247,6 +1253,9 @@ public struct SessionListFeature {
         state.selectedTab = tab
         // Runs aren't polled while the Cron Jobs tab is hidden (see `load`): catch up on return.
         return state.effectiveTab == .cron ? fetchExpandedCronRuns(state) : .none
+
+      case .serverSwitcherButtonTapped:
+        return .send(.delegate(.serverSwitcherTapped))
 
       case .searchButtonTapped:
         state.isSearchPresented = true

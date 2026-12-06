@@ -6164,4 +6164,13 @@ struct SessionListFeatureTests {
     #expect(!state.showsOnboardingTipsRow)
     #expect(!state.showsInlineEmptyPlaceholder) // no tips, no card → the centred overlay
   }
+
+  /// The nav bar's server button bubbles to the parent, which presents the switcher sheet.
+  @Test func serverSwitcherButtonTappedForwardsDelegate() async {
+    let store = TestStore(initialState: SessionListFeature.State(connection: connection)) {
+      SessionListFeature()
+    }
+    await store.send(.serverSwitcherButtonTapped)
+    await store.receive(\.delegate.serverSwitcherTapped)
+  }
 }
