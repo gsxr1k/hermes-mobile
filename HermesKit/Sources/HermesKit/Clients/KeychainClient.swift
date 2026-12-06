@@ -35,6 +35,14 @@ public struct KeychainClient: Sendable {
   public var loadToken: @Sendable () -> String? = { nil }
   public var saveToken: @Sendable (_ token: String) throws -> Void
   public var deleteToken: @Sendable () throws -> Void
+
+  // Multi-server: per-server BACKUP accounts (`SavedServer.keychainAccount`). The legacy
+  // single-slot API above always addresses the ACTIVE server's live session; these address
+  // any saved server's stored backup. `deleteSessionForAccount` deliberately does NOT
+  // flush the shared cookie jar — the jar belongs to the active session.
+  public var loadSessionForAccount: @Sendable (_ account: String, _ storage: HTTPCookieStorage) -> AuthSession? = { _, _ in nil }
+  public var saveSessionForAccount: @Sendable (_ account: String, _ session: AuthSession) throws -> Void
+  public var deleteSessionForAccount: @Sendable (_ account: String) throws -> Void
 }
 
 public enum KeychainError: Error, Equatable, Sendable {
@@ -49,7 +57,7 @@ public extension KeychainClient {
   ) -> KeychainClient {
     // Capture only the Sendable strings; build the (non-Sendable) query dicts inside
     // each closure so nothing non-Sendable crosses the @Sendable boundary.
-    @Sendable func load(_ storage: HTTPCookieStorage) -> AuthSession? {
+    @Sendable func load(_ account: String, _ storage: HTTPCookieStorage) -> AuthSession? {
       let query: [String: Any] = [
         kSecClass as String: kSecClassGenericPassword,
         kSecAttrService as String: service,
@@ -65,7 +73,7 @@ public extension KeychainClient {
       rehydrate(session, into: storage)
       return session
     }
-    @Sendable func save(_ session: AuthSession) throws {
+    @Sendable func save(_ account: String, _ session: AuthSession) throws {
       let data = try JSONEncoder().encode(session)
       let identity: [String: Any] = [
         kSecClass as String: kSecClassGenericPassword,
@@ -79,7 +87,7 @@ public extension KeychainClient {
       let status = SecItemAdd(add as CFDictionary, nil)
       guard status == errSecSuccess else { throw KeychainError.unhandled(status) }
     }
-    @Sendable func delete() throws {
+    @Sendable func delete(_ account: String) throws {
       let identity: [String: Any] = [
         kSecClass as String: kSecClassGenericPassword,
         kSecAttrService as String: service,
@@ -89,40 +97,54 @@ public extension KeychainClient {
       guard status == errSecSuccess || status == errSecItemNotFound else {
         throw KeychainError.unhandled(status)
       }
-      // Flush gated-session cookies rehydrated into the shared jar (where the REST/WS live
-      // transports read them) so logout leaves nothing behind for the next user.
-      clearSharedCookies()
     }
     return KeychainClient(
-      loadSession: { load($0) },
-      saveSession: { try save($0) },
-      deleteSession: { try delete() },
+      loadSession: { load(account, $0) },
+      saveSession: { try save(account, $0) },
+      deleteSession: {
+        try delete(account)
+        // Flush gated-session cookies rehydrated into the shared jar (where the REST/WS
+        // live transports read them) so logout leaves nothing behind for the next user.
+        clearSharedCookies()
+      },
       activateCookieSession: { activateSharedCookieSession($0) },
-      loadToken: { load(.shared)?.token },
-      saveToken: { try save(.token($0)) },
-      deleteToken: { try delete() }
+      loadToken: { load(account, .shared)?.token },
+      saveToken: { try save(account, .token($0)) },
+      deleteToken: {
+        try delete(account)
+        clearSharedCookies()
+      },
+      // Multi-server: backup accounts. Deleting a backup does NOT touch the shared
+      // cookie jar — the jar belongs to the ACTIVE server's session (invariant 5).
+      loadSessionForAccount: { load($0, $1) },
+      saveSessionForAccount: { try save($0, $1) },
+      deleteSessionForAccount: { try delete($0) }
     )
   }
 
   /// Deterministic in-memory store for previews and tests.
   static func inMemory() -> KeychainClient {
-    let box = SessionBox()
-    @Sendable func load(_ storage: HTTPCookieStorage) -> AuthSession? {
-      guard let session = box.get() else { return nil }
+    let box = AccountBox()
+    let legacyAccount = "session-token"
+    @Sendable func load(_ account: String, _ storage: HTTPCookieStorage) -> AuthSession? {
+      guard let session = box.get(account) else { return nil }
       rehydrate(session, into: storage)
       return session
     }
     return KeychainClient(
-      loadSession: { load($0) },
-      saveSession: { box.set($0) },
-      deleteSession: { box.set(nil) },
+      loadSession: { load(legacyAccount, $0) },
+      saveSession: { box.set(legacyAccount, $0) },
+      deleteSession: { box.set(legacyAccount, nil) },
       // No-op for the in-memory variant: feature tests don't drive the live `.shared` jar, and
       // mutating the process-global jar here would race across parallel suites. Tests that
       // need to assert activation override this endpoint with a spy.
       activateCookieSession: { _ in },
-      loadToken: { box.get()?.token },
-      saveToken: { box.set(.token($0)) },
-      deleteToken: { box.set(nil) }
+      loadToken: { box.get(legacyAccount)?.token },
+      saveToken: { box.set(legacyAccount, .token($0)) },
+      deleteToken: { box.set(legacyAccount, nil) },
+      loadSessionForAccount: { load($0, $1) },
+      saveSessionForAccount: { box.set($0, $1) },
+      deleteSessionForAccount: { box.set($0, nil) }
     )
   }
 }
@@ -178,10 +200,15 @@ public extension DependencyValues {
   }
 }
 
-/// Lock-guarded box backing the in-memory keychain.
-private final class SessionBox: @unchecked Sendable {
+/// Lock-guarded per-account box backing the in-memory keychain. The legacy single-slot
+/// endpoints address the `"session-token"` account; the multi-server endpoints address
+/// any account.
+private final class AccountBox: @unchecked Sendable {
   private let lock = NSLock()
-  private var value: AuthSession?
-  func get() -> AuthSession? { lock.withLock { value } }
-  func set(_ newValue: AuthSession?) { lock.withLock { value = newValue } }
+  private var values: [String: AuthSession] = [:]
+  func get(_ account: String) -> AuthSession? { lock.withLock { values[account] } }
+  @discardableResult
+  func set(_ account: String, _ value: AuthSession?) -> Bool {
+    lock.withLock { values[account] = value; return true }
+  }
 }

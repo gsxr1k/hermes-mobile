@@ -202,4 +202,28 @@ import Testing
     #expect(kc.loadSession(HTTPCookieStorage()) == .cookie(cookieSession))
     #expect(kc.loadToken() == nil)
   }
+
+  // MARK: Multi-server backup accounts
+
+  @Test func accountScopedSessionsAreIsolated() throws {
+    let kc = KeychainClient.inMemory()
+    try kc.saveSessionForAccount("session-token-a", .token("a"))
+    try kc.saveSessionForAccount("session-token-b", .token("b"))
+    #expect(kc.loadSessionForAccount("session-token-a", HTTPCookieStorage()) == .token("a"))
+    #expect(kc.loadSessionForAccount("session-token-b", HTTPCookieStorage()) == .token("b"))
+    try kc.deleteSessionForAccount("session-token-a")
+    #expect(kc.loadSessionForAccount("session-token-a", HTTPCookieStorage()) == nil)
+    #expect(kc.loadSessionForAccount("session-token-b", HTTPCookieStorage()) == .token("b"))
+  }
+
+  @Test func accountScopedAndLegacySlotsAreSeparate() throws {
+    let kc = KeychainClient.inMemory()
+    try kc.saveSession(.token("legacy"))
+    try kc.saveSessionForAccount("session-token-x", .token("backup"))
+    #expect(kc.loadSession(HTTPCookieStorage()) == .token("legacy"))
+    #expect(kc.loadSessionForAccount("session-token-x", HTTPCookieStorage()) == .token("backup"))
+    try kc.deleteSession()
+    #expect(kc.loadSession(HTTPCookieStorage()) == nil)
+    #expect(kc.loadSessionForAccount("session-token-x", HTTPCookieStorage()) == .token("backup"))
+  }
 }
