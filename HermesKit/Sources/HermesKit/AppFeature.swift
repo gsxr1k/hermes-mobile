@@ -855,6 +855,12 @@ public struct AppFeature {
         state.serverConnect = ServerConnectFeature.State(mode: .add)
         return .none
 
+      case let .serverSwitcher(.presented(.delegate(.renameRequested(id, newName)))):
+        return applyServerRename(id: id, newName: newName, &state)
+
+      case let .serverSwitcher(.presented(.delegate(.removeRequested(id)))):
+        return removeServer(id: id, &state)
+
       case let .switchProbeSucceeded(connection):
         state.autoConnecting = false
         state.connectionFailed = nil
@@ -2084,6 +2090,69 @@ public struct AppFeature {
     )
   }
 
+  /// Rename a saved server: directory + the open sheet + (when it's the active server's
+  /// entry) any surface reading the name. No teardown — renaming is inert.
+  private func applyServerRename(id: String, newName: String, _ state: inout State) -> Effect<Action> {
+    let trimmed = newName.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !trimmed.isEmpty else { return .none }
+    var servers = preferences.loadServers()
+    guard let index = servers.firstIndex(where: { $0.id == id }) else { return .none }
+    servers[index].name = trimmed
+    preferences.saveServers(servers)
+    state.serverSwitcher?.servers = servers
+    return .none
+  }
+
+  /// Remove a saved server: delete its backup account, drop the directory entry, and
+  /// reflect it on screen. An inactive removal keeps the sheet open with the updated list.
+  /// Removing the ACTIVE server clears the active id and runs the switch flow to the first
+  /// remaining server — or the full sign-out when it was the last (the slot's session dies
+  /// with it; every other pref wipe mirrors the other logout paths).
+  private func removeServer(id: String, _ state: inout State) -> Effect<Action> {
+    var servers = preferences.loadServers()
+    guard let index = servers.firstIndex(where: { $0.id == id }) else { return .none }
+    let removed = servers.remove(at: index)
+    preferences.saveServers(servers)
+    try? keychain.deleteSessionForAccount(removed.keychainAccount)
+    let wasActive = removed.id == preferences.loadActiveServerID()
+    state.serverSwitcher?.servers = servers
+    guard wasActive else { return .none }
+    preferences.clearActiveServerID()
+    state.serverSwitcher = nil // the switch (or the sign-out) owns the screen now
+    guard let next = servers.first else {
+      // Last server removed — the full sign-out, minus the directory work above.
+      let connection = state.home?.connection
+      let releaseSlot = releaseSlotDeviceResources(state)
+      bearerTokens.detachPersistence() // BEFORE the delete — see `detachPersistence`
+      try? keychain.deleteSession()
+      preferences.clearServerURL()
+      preferences.clearIdentityScopedPrefs()
+      preferences.saveDefaultSessionSwipeAction(.default)
+      preferences.clearAutoSpeakReplies()
+      preferences.clearModelPickerPrefs()
+      preferences.clearLiveActivityPrefs()
+      preferences.clearOwnedAgentUpdate(nil)
+      preferences.clearOnboardingTipsDismissed()
+      chatSnapshot.wipeAll()
+      debugLog.clear()
+      state.path = .init()
+      state.liveChat = nil
+      state.home = nil
+      state.onboarding = .init()
+      state.pendingPushTap = nil
+      state.pendingPushTapServerURL = nil
+      state.pendingLaunchIntent = nil
+      state.pendingLaunchIntentServerURL = nil
+      state.pendingApprovalSessionIDs = []
+      state.pushFinishedSessionIDs = []
+      return .merge(
+        releaseSlot, setBadge(state), clearSurfaces(&state),
+        serverSideLogout(connection: connection), .cancel(id: CancelID.sessionRemovals)
+      )
+    }
+    return beginSwitch(toServerID: next.id, &state)
+  }
+
   /// Delete every server's backup account and clear the directory — the directory half of
   /// every FULL sign-out (Settings "Sign out", reauth "Quit", the retry screen's "Log Out"
   /// with ≤1 server, removing the last server).
@@ -2201,7 +2270,8 @@ public struct AppFeature {
       // server-side — the backup keeps working; landing re-registers). `unregisterPushOnLogout`
       // also clears the device-token pref + prompt snooze; landing's setupPush re-saves.
       unregisterPushOnLogout(connection: oldConnection),
-      teardownSlot(),
+      // No slot → nothing to tear down (a child action to a nil `ifLet` is an issue).
+      state.liveChat != nil ? teardownSlot() : .none,
       swap
     )
   }

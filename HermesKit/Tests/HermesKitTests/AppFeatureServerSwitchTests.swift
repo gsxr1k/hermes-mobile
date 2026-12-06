@@ -451,4 +451,127 @@ struct AppFeatureServerSwitchTests {
     #expect(fixture.prefs.loadActiveServerID() == "max")
     #expect(fixture.keychain.loadSessionForAccount(fixture.max.keychainAccount, HTTPCookieStorage()) == .token("max-fresh"))
   }
+
+  // MARK: Remove / rename (Task 3.6)
+
+  @Test func removeInactiveServerUpdatesDirectoryAndSheet() async {
+    let fixture = makeTwoServerFixture()
+    let store = TestStore(
+      initialState: AppFeature.State(
+        home: SessionListFeature.State(connection: ultraConnection),
+        serverSwitcher: ServerSwitcherFeature.State(
+          servers: [fixture.ultra, fixture.max], activeServerID: "ultra"
+        )
+      )
+    ) {
+      AppFeature()
+    } withDependencies: {
+      $0.preferences = fixture.prefs
+      $0.keychain = fixture.keychain
+    }
+    await store.send(.serverSwitcher(.presented(.delegate(.removeRequested(id: "max"))))) {
+      $0.serverSwitcher?.servers = [fixture.ultra] // the sheet stays open, list updated
+    }
+    await store.finish()
+    #expect(fixture.prefs.loadServers().count == 1)
+    #expect(fixture.keychain.loadSessionForAccount(fixture.max.keychainAccount, HTTPCookieStorage()) == nil)
+    #expect(fixture.prefs.loadActiveServerID() == "ultra") // active untouched
+  }
+
+  @Test func removeActiveServerSwitchesToRemaining() async {
+    let fixture = makeTwoServerFixture()
+    let store = TestStore(
+      initialState: AppFeature.State(
+        home: SessionListFeature.State(connection: ultraConnection),
+        serverSwitcher: ServerSwitcherFeature.State(
+          servers: [fixture.ultra, fixture.max], activeServerID: "ultra"
+        )
+      )
+    ) {
+      AppFeature()
+    } withDependencies: {
+      $0.preferences = fixture.prefs
+      $0.keychain = fixture.keychain
+      $0.hermesREST.validateConnection = { @Sendable _ in }
+    }
+    await store.send(.serverSwitcher(.presented(.delegate(.removeRequested(id: "ultra"))))) {
+      $0.serverSwitcher = nil // the switch owns the screen now
+      $0.autoConnecting = true
+      $0.home = nil
+      $0.path = .init()
+      $0.pendingApprovalSessionIDs = []
+      $0.pushFinishedSessionIDs = []
+    }
+    await store.receive(\.switchProbeSucceeded) {
+      $0.autoConnecting = false
+      $0.home = SessionListFeature.State(connection: maxConnection)
+    }
+    await store.finish()
+    #expect(fixture.prefs.loadActiveServerID() == "max")
+    #expect(fixture.prefs.loadServers().count == 1)
+  }
+
+  @Test func removeLastServerSignsOutCompletely() async {
+    let ultra = Self.makeServer(id: "ultra", name: "Ultra", url: Self.ultraURL)
+    let prefs = PreferencesClient.inMemory()
+    prefs.saveServers([ultra])
+    prefs.saveActiveServerID("ultra")
+    prefs.saveServerURL(ultra.baseURLString)
+    let keychain = KeychainClient.inMemory()
+    try! keychain.saveSession(.token("ultra-tok"))
+    try! keychain.saveSessionForAccount(ultra.keychainAccount, .token("ultra-tok"))
+    let store = TestStore(
+      initialState: AppFeature.State(
+        home: SessionListFeature.State(connection: ultraConnection),
+        serverSwitcher: ServerSwitcherFeature.State(servers: [ultra], activeServerID: "ultra")
+      )
+    ) {
+      AppFeature()
+    } withDependencies: {
+      $0.preferences = prefs
+      $0.keychain = keychain
+    }
+    await store.send(.serverSwitcher(.presented(.delegate(.removeRequested(id: "ultra"))))) {
+      $0.serverSwitcher = nil
+      $0.path = .init()
+      $0.liveChat = nil
+      $0.home = nil
+      $0.onboarding = .init()
+      $0.pendingPushTap = nil
+      $0.pendingPushTapServerURL = nil
+      $0.pendingLaunchIntent = nil
+      $0.pendingLaunchIntentServerURL = nil
+      $0.pendingApprovalSessionIDs = []
+      $0.pushFinishedSessionIDs = []
+    }
+    await store.finish()
+    #expect(prefs.loadServers() == [])
+    #expect(prefs.loadActiveServerID() == nil)
+    #expect(prefs.loadServerURL() == nil)
+    #expect(keychain.loadSession(HTTPCookieStorage()) == nil)
+    #expect(keychain.loadSessionForAccount(ultra.keychainAccount, HTTPCookieStorage()) == nil)
+  }
+
+  @Test func renameUpdatesDirectorySheetAndPrefs() async {
+    let fixture = makeTwoServerFixture()
+    let store = TestStore(
+      initialState: AppFeature.State(
+        home: SessionListFeature.State(connection: ultraConnection),
+        serverSwitcher: ServerSwitcherFeature.State(
+          servers: [fixture.ultra, fixture.max], activeServerID: "ultra"
+        )
+      )
+    ) {
+      AppFeature()
+    } withDependencies: {
+      $0.preferences = fixture.prefs
+    }
+    await store.send(.serverSwitcher(.presented(.delegate(.renameRequested(id: "ultra", newName: "Studio"))))) {
+      var updated = fixture.ultra
+      updated.name = "Studio"
+      $0.serverSwitcher?.servers = [updated, fixture.max]
+    }
+    await store.finish()
+    #expect(fixture.prefs.loadServers().first { $0.id == "ultra" }?.name == "Studio")
+  }
 }
