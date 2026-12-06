@@ -45,6 +45,15 @@ public struct AppFeature {
     /// The re-auth modal, presented when a live (gated) session dies mid-use. While shown,
     /// the dead chat's reconnect stays paused (it pauses itself via `awaitingReauth`).
     @Presents public var reauth: ReauthFeature.State?
+    /// The server switcher sheet (multi-server): the saved-server directory with the
+    /// active server checked. Presented from the session list's nav-bar server button;
+    /// every mutation is a delegate this reducer owns (the directory lives in
+    /// `PreferencesClient`, sessions in per-server Keychain accounts).
+    @Presents public var serverSwitcher: ServerSwitcherFeature.State?
+    /// The "connect to a server" sheet — add a new server, or sign in to a saved one
+    /// whose backup session is missing/dead. Presented over the switcher (or the
+    /// connecting root when a switch discovered a missing backup mid-flight).
+    @Presents public var serverConnect: ServerConnectFeature.State?
     /// Session ids with a pending approval surfaced via a push tap, not yet viewed. The app-icon
     /// badge mirrors `pendingApprovalSessionIDs.count`; tapping/opening a session clears its
     /// entry (and recomputes the badge). A small dedicated count — distinct from the list's
@@ -138,6 +147,8 @@ public struct AppFeature {
       autoConnecting: Bool = false,
       connectionFailed: ConnectionFailedFeature.State? = nil,
       reauth: ReauthFeature.State? = nil,
+      serverSwitcher: ServerSwitcherFeature.State? = nil,
+      serverConnect: ServerConnectFeature.State? = nil,
       pendingApprovalSessionIDs: Set<String> = []
     ) {
       self.onboarding = onboarding
@@ -148,6 +159,8 @@ public struct AppFeature {
       self.autoConnecting = autoConnecting
       self.connectionFailed = connectionFailed
       self.reauth = reauth
+      self.serverSwitcher = serverSwitcher
+      self.serverConnect = serverConnect
       self.pendingApprovalSessionIDs = pendingApprovalSessionIDs
     }
 
@@ -410,6 +423,12 @@ public struct AppFeature {
     /// foreground re-hydrate.
     case backgroundGraceExpired
     case reauth(PresentationAction<ReauthFeature.Action>)
+    case serverSwitcher(PresentationAction<ServerSwitcherFeature.Action>)
+    case serverConnect(PresentationAction<ServerConnectFeature.Action>)
+    /// Internal: the switch probe validated the target's stored session — land on its list.
+    case switchProbeSucceeded(ServerConnection)
+    /// Internal: the switch target has no usable stored session — raise the sign-in sheet.
+    case switchTargetNeedsSignIn(savedServer: SavedServer)
     /// Internal: the debounced Live Activity update / end fell due.
     case liveActivitySyncDue
     /// Internal: ActivityKit accepted start request `request` (the seat's token).
@@ -487,6 +506,12 @@ public struct AppFeature {
   public var body: some ReducerOf<Self> {
     Scope(state: \.onboarding, action: \.onboarding) {
       ConnectionFeature()
+    }
+    .ifLet(\.$serverSwitcher, action: \.serverSwitcher) {
+      ServerSwitcherFeature()
+    }
+    .ifLet(\.$serverConnect, action: \.serverConnect) {
+      ServerConnectFeature()
     }
     Reduce { state, action in
       switch action {
@@ -1229,6 +1254,8 @@ public struct AppFeature {
         return .none
 
       case .onboarding, .connectionFailed, .home, .path, .reauth, .liveChat:
+        return .none
+      case .serverSwitcher, .serverConnect, .switchProbeSucceeded, .switchTargetNeedsSignIn:
         return .none
       }
     }
