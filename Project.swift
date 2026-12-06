@@ -22,7 +22,7 @@ let currentProjectVersion: SettingValue = "97"
 // Shared by the app and the widget extension (#138): the app writes the widget mirror into
 // this container, the extension only reads it. Must match `AppGroup.identifier` in
 // HermesWidgetKit.
-let appGroupIdentifier = "group.me.honcharenko.HermesMobile"
+let appGroupIdentifier = "group.app.gsxr1k.hermesmobile"
 
 let project = Project(
   name: "HermesMobile",
@@ -41,7 +41,7 @@ let project = Project(
       // narrow iPadOS windows must resolve to the compact (stack) layout.
       destinations: [.iPhone, .iPad],
       product: .app,
-      bundleId: "me.honcharenko.HermesMobile",
+      bundleId: "app.gsxr1k.hermesmobile",
       deploymentTargets: .iOS("18.0"),
       infoPlist: .extendingDefault(with: [
         // Wire the bundle version/short-version to the build settings below so a
@@ -87,7 +87,7 @@ let project = Project(
         // mapped by `WidgetDeepLink` (the scheme constant lives there).
         "CFBundleURLTypes": [
           [
-            "CFBundleURLName": "me.honcharenko.HermesMobile.widgets",
+            "CFBundleURLName": "app.gsxr1k.hermesmobile.widgets",
             "CFBundleURLSchemes": ["hermesmobile"],
           ],
         ],
@@ -163,7 +163,7 @@ let project = Project(
       name: "HermesWidgets",
       destinations: [.iPhone, .iPad],
       product: .appExtension,
-      bundleId: "me.honcharenko.HermesMobile.Widgets",
+      bundleId: "app.gsxr1k.hermesmobile.widgets",
       deploymentTargets: .iOS("18.0"),
       infoPlist: .extendingDefault(with: [
         "CFBundleShortVersionString": "$(MARKETING_VERSION)",
