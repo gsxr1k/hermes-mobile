@@ -42,4 +42,83 @@ struct AppFeatureServerSwitchTests {
     #expect(AppFeature.seedServerRegistryIfNeeded(preferences: prefs) == nil)
     #expect(prefs.loadServers() == [])
   }
+
+  // MARK: Integration fixtures
+
+  /// A two-server directory with Ultra active, both URLs resolved, Max's backup stored.
+  /// Returns the injected clients so tests can assert their side effects afterwards.
+  func makeTwoServerFixture(
+    maxHasBackup: Bool = true,
+    validate: @escaping @Sendable (ServerConnection) async throws -> Void = { _ in }
+  ) -> (prefs: PreferencesClient, keychain: KeychainClient, ultra: SavedServer, max: SavedServer) {
+    let ultra = Self.makeServer(id: "ultra", name: "Ultra", url: Self.ultraURL)
+    let max = Self.makeServer(id: "max", name: "Max", url: Self.maxURL, color: 1)
+    let prefs = PreferencesClient.inMemory()
+    prefs.saveServers([ultra, max])
+    prefs.saveActiveServerID(ultra.id)
+    prefs.saveServerURL(ultra.baseURLString)
+    let keychain = KeychainClient.inMemory()
+    try! keychain.saveSession(.token("ultra-tok")) // the slot = Ultra's live session
+    if maxHasBackup {
+      try! keychain.saveSessionForAccount(max.keychainAccount, .token("max-tok"))
+    }
+    return (prefs, keychain, ultra, max)
+  }
+
+  var ultraConnection: ServerConnection {
+    ServerConnection(baseURL: Self.ultraURL, token: "ultra-tok")
+  }
+
+  var maxConnection: ServerConnection {
+    ServerConnection(baseURL: Self.maxURL, token: "max-tok")
+  }
+
+  // MARK: Presentation (Task 3.2)
+
+  @Test func switcherPresentationSeedsBacksUpAndMarksSessionless() async {
+    let fixture = makeTwoServerFixture(maxHasBackup: false)
+    let store = TestStore(
+      initialState: AppFeature.State(home: SessionListFeature.State(connection: ultraConnection))
+    ) {
+      AppFeature()
+    } withDependencies: {
+      $0.preferences = fixture.prefs
+      $0.keychain = fixture.keychain
+    }
+    await store.send(.home(.delegate(.serverSwitcherTapped))) {
+      $0.serverSwitcher = ServerSwitcherFeature.State(
+        servers: [fixture.ultra, fixture.max],
+        activeServerID: "ultra",
+        sessionlessIDs: ["max"]
+      )
+    }
+    // The presentation refreshed Ultra's backup from the slot (idempotent here) and
+    // never touched Max's (still absent).
+    #expect(fixture.keychain.loadSessionForAccount(fixture.ultra.keychainAccount, HTTPCookieStorage()) == .token("ultra-tok"))
+    #expect(fixture.keychain.loadSessionForAccount(fixture.max.keychainAccount, HTTPCookieStorage()) == nil)
+    await store.finish()
+  }
+
+  @Test func switcherPresentationSeedsLegacyDirectory() async {
+    let prefs = PreferencesClient.inMemory()
+    prefs.saveServerURL("http://m5-max-jj.tail9d3f28.ts.net:9119")
+    let keychain = KeychainClient.inMemory()
+    let store = TestStore(
+      initialState: AppFeature.State(home: SessionListFeature.State(connection: ultraConnection))
+    ) {
+      AppFeature()
+    } withDependencies: {
+      $0.preferences = prefs
+      $0.keychain = keychain
+    }
+    // The seeded entry's id is a fresh UUID, so the exact presented state can't be
+    // asserted; the contract is the post-finish directory + presented list.
+    store.exhaustivity = .off
+    await store.send(.home(.delegate(.serverSwitcherTapped)))
+    await store.finish()
+    #expect(prefs.loadServers().count == 1)
+    #expect(prefs.loadServers().first?.name == "m5-max-jj")
+    #expect(prefs.loadActiveServerID() == prefs.loadServers().first?.id)
+    #expect(store.state.serverSwitcher?.servers.count == 1)
+  }
 }

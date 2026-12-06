@@ -822,6 +822,9 @@ public struct AppFeature {
         // a stashed cold-launch tap (#46).
         return landOnHome(&state, replaysLaunchAction: false)
 
+      case .home(.delegate(.serverSwitcherTapped)):
+        return presentServerSwitcher(&state)
+
       case let .home(.delegate(.openSession(session))):
         guard let home = state.home else { return .none }
         // Carry the active profile so resume/history scope to the right `state.db`.
@@ -1915,6 +1918,103 @@ public struct AppFeature {
       // Seeded here too (not only on the list's `.task`) so hidden tips never flash.
       showsOnboardingTips: !preferences.loadOnboardingTipsDismissed()
     )
+  }
+
+  /// Strict active-server lookup — NO fallback: the backup steps must never target the
+  /// wrong account, and a nil active id means "nothing is active yet", not "use the first".
+  private func resolvedActiveServer() -> SavedServer? {
+    guard let id = preferences.loadActiveServerID() else { return nil }
+    return preferences.loadServers().first { $0.id == id }
+  }
+
+  /// Copy the Keychain slot (the ACTIVE server's live session) into a server's backup
+  /// account.
+  ///
+  /// ORDERING TRAP: only call this while the slot holds THAT server's session — sign-in
+  /// overwrites the slot, so the previous server's backup must be refreshed BEFORE a
+  /// sign-in sheet can replace it (switcher presentation, `beginSwitch` step 1), and the
+  /// new server's backup only AFTER its sign-in succeeded (activation).
+  private func refreshServerBackup(_ server: SavedServer) {
+    guard let session = keychain.loadSession(.shared) else { return }
+    try? keychain.saveSessionForAccount(server.keychainAccount, session)
+  }
+
+  /// Prefs/Keychain side effects ONLY (never touches reducer state — existing TestStore
+  /// assertions stay byte-identical): match the connected URL to a saved server or create
+  /// one, mark it active, mirror the URL to the legacy pref (the launch probe and the
+  /// push/intent stash guards read it), and refresh the server's backup from the slot.
+  private func activateServerForConnection(_ connection: ServerConnection) {
+    var servers = preferences.loadServers()
+    var server: SavedServer
+    if let index = servers.firstIndex(where: { saved in
+      saved.url.map { AppFeature.isSameServer($0, connection.baseURL) } == true
+    }) {
+      server = servers[index]
+      server.baseURLString = connection.baseURL.absoluteString
+      servers[index] = server
+    } else {
+      server = SavedServer(
+        name: SavedServer.defaultName(forHost: connection.baseURL.host ?? ""),
+        baseURLString: connection.baseURL.absoluteString,
+        colorIndex: servers.count % SavedServer.paletteCount
+      )
+      servers.append(server)
+    }
+    preferences.saveServers(servers)
+    preferences.saveActiveServerID(server.id)
+    preferences.saveServerURL(connection.baseURL.absoluteString)
+    refreshServerBackup(server)
+  }
+
+  /// Delete every server's backup account and clear the directory — the directory half of
+  /// every FULL sign-out (Settings "Sign out", reauth "Quit", the retry screen's "Log Out"
+  /// with ≤1 server, removing the last server).
+  private func clearServerDirectory() {
+    for server in preferences.loadServers() {
+      try? keychain.deleteSessionForAccount(server.keychainAccount)
+    }
+    preferences.saveServers([])
+    preferences.clearActiveServerID()
+  }
+
+  /// Present the switcher sheet: seed the directory (upgrade path), defend against a
+  /// missing active id, back up the active server's slot session (a sign-in sheet
+  /// presented from here can overwrite the slot), and mark which servers have no usable
+  /// backup. The backup check passes a THROWAWAY cookie jar so a `.cookie` backup never
+  /// rehydrates into the shared jar while another server is active.
+  private func presentServerSwitcher(_ state: inout State) -> Effect<Action> {
+    Self.seedServerRegistryIfNeeded(preferences: preferences)
+    let servers = preferences.loadServers()
+    guard !servers.isEmpty else { return .none }
+    if preferences.loadActiveServerID() == nil {
+      // Crash-between-writes corner: re-home to the first entry, persistently.
+      preferences.saveActiveServerID(servers[0].id)
+    }
+    if let active = resolvedActiveServer() {
+      refreshServerBackup(active)
+    }
+    let sessionless = Set(
+      servers.filter {
+        keychain.loadSessionForAccount($0.keychainAccount, HTTPCookieStorage()) == nil
+      }
+      .map(\.id)
+    )
+    state.serverSwitcher = ServerSwitcherFeature.State(
+      servers: servers,
+      activeServerID: preferences.loadActiveServerID(),
+      sessionlessIDs: sessionless
+    )
+    return .none
+  }
+
+  /// Present the connect sheet in reconnect mode for a saved server (missing/dead backup).
+  private func presentServerConnect(reconnectToID id: String, _ state: inout State) -> Effect<Action> {
+    guard let server = preferences.loadServers().first(where: { $0.id == id }) else { return .none }
+    state.serverConnect = ServerConnectFeature.State(
+      mode: .reconnect(serverID: server.id, serverName: server.name),
+      addressText: server.baseURLString
+    )
+    return .none
   }
 
   /// Landing on a freshly built session list (launch probe, retry screen, manual login).
