@@ -587,6 +587,9 @@ public struct AppFeature {
         state.autoConnecting = false
         // Defensive: a retry screen and a live list must never coexist (see the `.task` guard).
         state.connectionFailed = nil
+        // Multi-server: the validated connection activates (or creates) its directory
+        // entry — prefs/Keychain side effects only; the landing below is unchanged.
+        activateServerForConnection(connection)
         state.home = makeHomeState(connection: connection)
         return landOnHome(&state, replaysLaunchAction: true)
 
@@ -817,6 +820,12 @@ public struct AppFeature {
         // never coexist. `AppView` would render `home` while the `ifLet` child stayed alive,
         // re-probing on every foreground for the process lifetime.
         state.connectionFailed = nil
+        // Multi-server: a successful sign-in activates (or creates) its directory entry —
+        // side effects only. First launch, the #62 credentials fallback, and a switch whose
+        // probe died all land here; each sign-in makes ITS server the active one, and the
+        // URL match updates an existing entry in place (re-adding a known server never
+        // duplicates it).
+        activateServerForConnection(connection)
         state.home = makeHomeState(connection: connection)
         // Auto-connect failure falls back to onboarding, so a manual login must also replay
         // a stashed cold-launch tap (#46).

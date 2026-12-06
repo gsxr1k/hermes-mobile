@@ -121,4 +121,47 @@ struct AppFeatureServerSwitchTests {
     #expect(prefs.loadActiveServerID() == prefs.loadServers().first?.id)
     #expect(store.state.serverSwitcher?.servers.count == 1)
   }
+
+  // MARK: Landing-handler activation (Task 3.3)
+
+  @Test func onboardingConnectedActivatesMatchedServer() async {
+    let fixture = makeTwoServerFixture()
+    let store = TestStore(initialState: AppFeature.State()) {
+      AppFeature()
+    } withDependencies: {
+      $0.preferences = fixture.prefs
+      $0.keychain = fixture.keychain
+    }
+    // Sign-in into MAX succeeded; the slot now holds Max's fresh session.
+    try! fixture.keychain.saveSession(.token("max-fresh"))
+    await store.send(.onboarding(.delegate(.connected(maxConnection)))) {
+      $0.home = SessionListFeature.State(connection: maxConnection)
+    }
+    await store.finish()
+    #expect(fixture.prefs.loadActiveServerID() == "max")
+    #expect(fixture.prefs.loadServerURL() == Self.maxURL.absoluteString)
+    // Max's backup was refreshed from the slot (the fresh session, not the old backup).
+    #expect(fixture.keychain.loadSessionForAccount(fixture.max.keychainAccount, HTTPCookieStorage()) == .token("max-fresh"))
+    // Ultra's backup is untouched.
+    #expect(fixture.keychain.loadSessionForAccount(fixture.ultra.keychainAccount, HTTPCookieStorage()) == nil)
+  }
+
+  @Test func autoConnectSucceededActivatesServer() async {
+    let fixture = makeTwoServerFixture()
+    let store = TestStore(
+      initialState: AppFeature.State(autoConnecting: true)
+    ) {
+      AppFeature()
+    } withDependencies: {
+      $0.preferences = fixture.prefs
+      $0.keychain = fixture.keychain
+    }
+    await store.send(.autoConnectSucceeded(ultraConnection)) {
+      $0.autoConnecting = false
+      $0.home = SessionListFeature.State(connection: ultraConnection)
+    }
+    await store.finish()
+    #expect(fixture.prefs.loadActiveServerID() == "ultra")
+    #expect(fixture.keychain.loadSessionForAccount(fixture.ultra.keychainAccount, HTTPCookieStorage()) == .token("ultra-tok"))
+  }
 }
