@@ -52,6 +52,10 @@ away from your desk and still keep your agent moving.
   them with one tap from a Safari-style header pill — each profile has its own scoped session list,
   and new chats are created under the selected one. Create custom profiles (with an
   optional SOUL.md) right from the app.
+- **Switch servers.** Keep several Hermes agents saved (each with its own name, address, and
+  avatar) and flip between them with one tap from the nav bar's server button — sessions,
+  cron jobs, and chats all follow the active server. Add a server with its address and sign
+  in right from the app; switching back never asks for credentials again until a session dies.
 - **Watch it work.** Streaming responses render as native Markdown. A running turn shows
   the agent's live status and an elapsed timer; when it finishes, its tool calls, reasoning
   and interim commentary fold behind one "Worked for …" line above the reply. Expand it to
