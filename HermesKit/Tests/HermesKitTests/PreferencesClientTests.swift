@@ -306,4 +306,31 @@ struct PreferencesClientTests {
     prefs.clearPushPromptSnooze()
     #expect(prefs.loadPushPromptSnooze() == nil)
   }
+
+  // MARK: Saved-server directory (multi-server)
+
+  @Test func serverDirectoryRoundTrip() {
+    let prefs = PreferencesClient.inMemory()
+    #expect(prefs.loadServers() == [])
+    let server = SavedServer(id: "s1", name: "Max", baseURLString: "http://max:9119", colorIndex: 2)
+    prefs.saveServers([server])
+    #expect(prefs.loadServers() == [server])
+    prefs.saveActiveServerID("s1")
+    #expect(prefs.loadActiveServerID() == "s1")
+    prefs.clearActiveServerID()
+    #expect(prefs.loadActiveServerID() == nil)
+    prefs.saveServers([])
+    #expect(prefs.loadServers() == [])
+  }
+
+  @Test func liveServerDirectoryPersistsAndDecodesLeniently() throws {
+    let defaults = UserDefaults(suiteName: "test.servers.\(UUID().uuidString)")!
+    let server = SavedServer(id: "s1", name: "Max", baseURLString: "http://max:9119")
+    PreferencesClient.live(defaults: defaults).saveServers([server])
+    // A second client over the same defaults reads it back.
+    #expect(PreferencesClient.live(defaults: defaults).loadServers() == [server])
+    // A corrupt blob reads as an empty directory, never a crash.
+    defaults.set(Data([0xFF, 0xFE]), forKey: "hermes.saved-servers-v1")
+    #expect(PreferencesClient.live(defaults: defaults).loadServers() == [])
+  }
 }

@@ -23,6 +23,16 @@ public struct PreferencesClient: Sendable {
   public var loadServerURL: @Sendable () -> String? = { nil }
   public var saveServerURL: @Sendable (_ url: String) -> Void
   public var clearServerURL: @Sendable () -> Void
+  /// The saved-server directory (multi-server): every server the app can switch between,
+  /// in display order. Non-secret (name + URL); each server's session backup lives in its
+  /// own Keychain account (`SavedServer.keychainAccount`). Emptied on full sign-out.
+  public var loadServers: @Sendable () -> [SavedServer] = { [] }
+  public var saveServers: @Sendable (_ servers: [SavedServer]) -> Void
+  /// The `SavedServer.id` of the server the app is connected to, or `nil` when the
+  /// directory is empty / not yet seeded.
+  public var loadActiveServerID: @Sendable () -> String? = { nil }
+  public var saveActiveServerID: @Sendable (_ id: String) -> Void
+  public var clearActiveServerID: @Sendable () -> Void
   /// Last-seen message count per session id — used to flag unread activity.
   public var loadSeenCounts: @Sendable () -> [String: Int] = { [:] }
   public var saveSeenCounts: @Sendable (_ counts: [String: Int]) -> Void
@@ -137,6 +147,8 @@ public extension PreferencesClient {
     let liveActivityTitlesKey = "hermes.live-activity-shows-titles"
     let ownedUpdateKey = "hermes.agent-update-owned"
     let onboardingTipsDismissedKey = "hermes.onboarding-tips-dismissed"
+    let serversKey = "hermes.saved-servers-v1"
+    let activeServerKey = "hermes.active-server-id"
     // UserDefaults is documented thread-safe but not Sendable.
     nonisolated(unsafe) let store = defaults
 
@@ -152,6 +164,23 @@ public extension PreferencesClient {
       loadServerURL: { store.string(forKey: key) },
       saveServerURL: { store.set($0, forKey: key) },
       clearServerURL: { store.removeObject(forKey: key) },
+      loadServers: {
+        guard let data = store.data(forKey: serversKey) else { return [] }
+        // Lenient decode (the project's decode-leniently rule): a corrupt blob reads as an
+        // empty directory, never a crash.
+        return (try? JSONDecoder().decode([SavedServer].self, from: data)) ?? []
+      },
+      saveServers: { servers in
+        // An empty list removes the key, so a full sign-out leaves no orphaned default.
+        guard !servers.isEmpty, let data = try? JSONEncoder().encode(servers) else {
+          store.removeObject(forKey: serversKey)
+          return
+        }
+        store.set(data, forKey: serversKey)
+      },
+      loadActiveServerID: { store.string(forKey: activeServerKey) },
+      saveActiveServerID: { store.set($0, forKey: activeServerKey) },
+      clearActiveServerID: { store.removeObject(forKey: activeServerKey) },
       loadSeenCounts: { (store.dictionary(forKey: seenKey) as? [String: Int]) ?? [:] },
       saveSeenCounts: { store.set($0, forKey: seenKey) },
       loadPinnedIDs: { (store.array(forKey: pinnedKey) as? [String]) ?? [] },
@@ -277,10 +306,17 @@ public extension PreferencesClient {
     let liveActivityTitles = LockIsolated(true)
     let ownedUpdate = LockIsolated<OwnedAgentUpdate?>(nil)
     let onboardingTipsDismissed = LockIsolated(false)
+    let servers = LockIsolated<[SavedServer]>([])
+    let activeServerID = LockIsolated<String?>(nil)
     return PreferencesClient(
       loadServerURL: { box.value },
       saveServerURL: { url in box.setValue(url) },
       clearServerURL: { box.setValue(nil) },
+      loadServers: { servers.value },
+      saveServers: { list in servers.setValue(list) },
+      loadActiveServerID: { activeServerID.value },
+      saveActiveServerID: { id in activeServerID.setValue(id) },
+      clearActiveServerID: { activeServerID.setValue(nil) },
       loadSeenCounts: { seen.value },
       saveSeenCounts: { seen.setValue($0) },
       loadPinnedIDs: { pinned.value },
