@@ -164,4 +164,182 @@ struct AppFeatureServerSwitchTests {
     #expect(fixture.prefs.loadActiveServerID() == "ultra")
     #expect(fixture.keychain.loadSessionForAccount(fixture.ultra.keychainAccount, HTTPCookieStorage()) == .token("ultra-tok"))
   }
+
+  // MARK: Switch flow (Task 3.4)
+
+  @Test func switchToSavedServerTearsDownProbesAndLands() async {
+    let fixture = makeTwoServerFixture()
+    let store = TestStore(
+      initialState: AppFeature.State(
+        home: SessionListFeature.State(connection: ultraConnection),
+        liveChat: ChatFeature.State(connection: ultraConnection, resumeStoredID: "s1"),
+        serverSwitcher: ServerSwitcherFeature.State(
+          servers: [fixture.ultra, fixture.max], activeServerID: "ultra"
+        )
+      )
+    ) {
+      AppFeature()
+    } withDependencies: {
+      $0.preferences = fixture.prefs
+      $0.keychain = fixture.keychain
+      $0.date = .constant(Date(timeIntervalSince1970: 0))
+      $0.hermesREST.validateConnection = { @Sendable _ in }  // Max answers fine
+    }
+    await store.send(.serverSwitcher(.presented(.delegate(.switchRequested(id: "max"))))) {
+      $0.serverSwitcher = nil
+      $0.autoConnecting = true
+      $0.home = nil
+      $0.path = .init()
+      $0.pendingApprovalSessionIDs = []
+      $0.pushFinishedSessionIDs = []
+    }
+    // The slot's teardown chain (persist → teardown → clear), then the probe outcome.
+    await store.receive(\.liveChat.persistNow)
+    await store.receive(\.liveChat.teardown)
+    await store.receive(\.clearLiveChat) {
+      $0.liveChat = nil
+    }
+    await store.receive(\.switchProbeSucceeded) {
+      $0.autoConnecting = false
+      $0.home = SessionListFeature.State(connection: maxConnection)
+    }
+    await store.finish()
+    #expect(fixture.prefs.loadActiveServerID() == "max")
+    #expect(fixture.prefs.loadServerURL() == Self.maxURL.absoluteString)
+    // Ultra's session was backed up before the slot swap; the slot now holds Max's.
+    #expect(fixture.keychain.loadSessionForAccount(fixture.ultra.keychainAccount, HTTPCookieStorage()) == .token("ultra-tok"))
+    #expect(fixture.keychain.loadSession(HTTPCookieStorage()) == .token("max-tok"))
+  }
+
+  @Test func switchProbeRetryableFailureRaisesConnectionFailed() async {
+    let fixture = makeTwoServerFixture()
+    let store = TestStore(
+      initialState: AppFeature.State(
+        home: SessionListFeature.State(connection: ultraConnection),
+        liveChat: ChatFeature.State(connection: ultraConnection, resumeStoredID: "s1"),
+        serverSwitcher: ServerSwitcherFeature.State(
+          servers: [fixture.ultra, fixture.max], activeServerID: "ultra"
+        )
+      )
+    ) {
+      AppFeature()
+    } withDependencies: {
+      $0.preferences = fixture.prefs
+      $0.keychain = fixture.keychain
+      $0.date = .constant(Date(timeIntervalSince1970: 0))
+      $0.hermesREST.validateConnection = { @Sendable _ in throw RESTError.unreachable }
+    }
+    await store.send(.serverSwitcher(.presented(.delegate(.switchRequested(id: "max"))))) {
+      $0.serverSwitcher = nil
+      $0.autoConnecting = true
+      $0.home = nil
+      $0.path = .init()
+      $0.pendingApprovalSessionIDs = []
+      $0.pushFinishedSessionIDs = []
+    }
+    await store.receive(\.liveChat.persistNow)
+    await store.receive(\.liveChat.teardown)
+    await store.receive(\.clearLiveChat) {
+      $0.liveChat = nil
+    }
+    await store.receive(\.autoConnectFailed) {
+      $0.autoConnecting = false
+      $0.connectionFailed = ConnectionFailedFeature.State(
+        connection: maxConnection,
+        reason: .unreachable,
+        details: "GET /api/sessions: no HTTP response"
+      )
+    }
+    await store.finish()
+    // The mirror pref followed the commitment; the active id has NOT moved (activation
+    // happens on success only).
+    #expect(fixture.prefs.loadServerURL() == Self.maxURL.absoluteString)
+    #expect(fixture.prefs.loadActiveServerID() == "ultra")
+  }
+
+  @Test func switchProbeAuthFailureFallsBackToOnboarding() async {
+    let fixture = makeTwoServerFixture()
+    let store = TestStore(
+      initialState: AppFeature.State(
+        home: SessionListFeature.State(connection: ultraConnection),
+        liveChat: ChatFeature.State(connection: ultraConnection, resumeStoredID: "s1"),
+        serverSwitcher: ServerSwitcherFeature.State(
+          servers: [fixture.ultra, fixture.max], activeServerID: "ultra"
+        )
+      )
+    ) {
+      AppFeature()
+    } withDependencies: {
+      $0.preferences = fixture.prefs
+      $0.keychain = fixture.keychain
+      $0.date = .constant(Date(timeIntervalSince1970: 0))
+      $0.hermesREST.validateConnection = { @Sendable _ in throw RESTError.unauthorized }
+    }
+    await store.send(.serverSwitcher(.presented(.delegate(.switchRequested(id: "max"))))) {
+      $0.serverSwitcher = nil
+      $0.autoConnecting = true
+      $0.home = nil
+      $0.path = .init()
+      $0.pendingApprovalSessionIDs = []
+      $0.pushFinishedSessionIDs = []
+    }
+    await store.receive(\.liveChat.persistNow)
+    await store.receive(\.liveChat.teardown)
+    await store.receive(\.clearLiveChat) {
+      $0.liveChat = nil
+    }
+    await store.receive(\.autoConnectFailed) {
+      $0.autoConnecting = false
+      // The TestStore's stack-ID generator runs one generation ahead inside a `receive`
+      // assertion, so pin the Server step to id 0 (same idiom as AppFeatureTests).
+      var onboarding = ConnectionFeature.State()
+      onboarding.prefilledToken = "max-tok"
+      onboarding.prefilledTokenHost = ServerAddress(Self.maxURL.absoluteString)?.host
+      onboarding.path[id: 0] = .server(
+        ServerStep.State(addressText: Self.maxURL.absoluteString, autoProbe: true)
+      )
+      $0.onboarding = onboarding
+    }
+    await store.finish()
+  }
+
+  @Test func switchToSessionlessServerPresentsConnectSheet() async {
+    let fixture = makeTwoServerFixture(maxHasBackup: false)
+    let store = TestStore(
+      initialState: AppFeature.State(
+        home: SessionListFeature.State(connection: ultraConnection),
+        liveChat: ChatFeature.State(connection: ultraConnection, resumeStoredID: "s1"),
+        serverSwitcher: ServerSwitcherFeature.State(
+          servers: [fixture.ultra, fixture.max], activeServerID: "ultra"
+        )
+      )
+    ) {
+      AppFeature()
+    } withDependencies: {
+      $0.preferences = fixture.prefs
+      $0.keychain = fixture.keychain
+      $0.date = .constant(Date(timeIntervalSince1970: 0))
+    }
+    await store.send(.serverSwitcher(.presented(.delegate(.switchRequested(id: "max"))))) {
+      $0.serverSwitcher = nil
+      $0.autoConnecting = true
+      $0.home = nil
+      $0.path = .init()
+      $0.pendingApprovalSessionIDs = []
+      $0.pushFinishedSessionIDs = []
+    }
+    await store.receive(\.liveChat.persistNow)
+    await store.receive(\.liveChat.teardown)
+    await store.receive(\.clearLiveChat) {
+      $0.liveChat = nil
+    }
+    await store.receive(\.switchTargetNeedsSignIn) {
+      $0.autoConnecting = false
+      $0.serverConnect = ServerConnectFeature.State(
+        mode: .reconnect(serverID: "max", serverName: "Max"),
+        addressText: Self.maxURL.absoluteString
+      )
+    }
+    await store.finish()
+  }
 }

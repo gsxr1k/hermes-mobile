@@ -834,6 +834,37 @@ public struct AppFeature {
       case .home(.delegate(.serverSwitcherTapped)):
         return presentServerSwitcher(&state)
 
+      case let .serverSwitcher(.presented(.delegate(.switchRequested(id)))):
+        state.serverSwitcher = nil
+        return beginSwitch(toServerID: id, &state)
+
+      case let .serverSwitcher(.presented(.delegate(.signInRequested(id)))):
+        state.serverSwitcher = nil
+        return presentServerConnect(reconnectToID: id, &state)
+
+      case let .serverSwitcher(.presented(.delegate(.addRequested))):
+        state.serverSwitcher = nil
+        state.serverConnect = ServerConnectFeature.State(mode: .add)
+        return .none
+
+      case let .switchProbeSucceeded(connection):
+        state.autoConnecting = false
+        state.connectionFailed = nil
+        // The target already exists in the directory: mark it active, mirror the URL,
+        // and refresh its backup from the slot (which the swap filled with the very
+        // session that just validated).
+        activateServerForConnection(connection)
+        state.home = makeHomeState(connection: connection)
+        return landOnHome(&state, replaysLaunchAction: false)
+
+      case let .switchTargetNeedsSignIn(server):
+        state.autoConnecting = false
+        state.serverConnect = ServerConnectFeature.State(
+          mode: .reconnect(serverID: server.id, serverName: server.name),
+          addressText: server.baseURLString
+        )
+        return .none
+
       case let .home(.delegate(.openSession(session))):
         guard let home = state.home else { return .none }
         // Carry the active profile so resume/history scope to the right `state.db`.
@@ -2024,6 +2055,77 @@ public struct AppFeature {
       addressText: server.baseURLString
     )
     return .none
+  }
+
+  /// The switch flow (multi-server): back up the current server, tear its UI down, load
+  /// the target's backup into the Keychain slot, and probe — the launch auto-connect's
+  /// EXACT routing: success lands home (`.switchProbeSucceeded`), a retryable failure
+  /// raises the existing retry screen (`.autoConnectFailed`), a credentials verdict falls
+  /// back to prefilled onboarding (same handler). No new failure UI anywhere.
+  ///
+  /// Step 1's backup MUST run before anything can overwrite the slot (the ordering trap);
+  /// step 2's mirror write makes a crash mid-switch land the next launch on the target.
+  private func beginSwitch(toServerID id: String, _ state: inout State) -> Effect<Action> {
+    guard let target = preferences.loadServers().first(where: { $0.id == id }),
+      let targetURL = target.url
+    else { return .none }
+    // 1. Back up the CURRENT server's slot session before the slot can change.
+    if let active = resolvedActiveServer(), active.id != target.id,
+      let session = keychain.loadSession(.shared) {
+      try? keychain.saveSessionForAccount(active.keychainAccount, session)
+    }
+    // 2. The mirror pref follows the commitment at once.
+    preferences.saveServerURL(target.baseURLString)
+    // 3. Tear the current server's UI down. The slot's effects die with the nil-out
+    //    (teardownSlot: persist → teardown → clearLiveChat); device resources outside the
+    //    effects are released first; surfaces (widget mirror + Live Activity) end — the
+    //    new list's first fetch re-syncs them.
+    let releaseSlot = releaseSlotDeviceResources(state)
+    let oldConnection = state.home?.connection ?? state.liveChat?.connection
+    bearerTokens.detachPersistence() // the old server's rotation hook stops here
+    debugLog.clear() // the gateway event log is per-server; never mix two
+    state.autoConnecting = true
+    state.home = nil
+    state.path = .init()
+    state.pendingPushTap = nil
+    state.pendingPushTapServerURL = nil
+    state.pendingLaunchIntent = nil
+    state.pendingLaunchIntentServerURL = nil
+    state.pendingApprovalSessionIDs = []
+    state.pushFinishedSessionIDs = []
+    // 4. Swap the slot to the target and probe.
+    let swap: Effect<Action> = .run { [rest, keychain, bearerTokens, debugLog] send in
+      clearSharedCookies() // the jar belongs to the server we're leaving
+      guard
+        let session = keychain.loadSessionForAccount(target.keychainAccount, .shared)
+      else {
+        await send(.switchTargetNeedsSignIn(savedServer: target))
+        return
+      }
+      // The slot now holds the target's session: the NEXT launch auto-connects to it.
+      try? keychain.saveSession(session)
+      Self.seedBearerStore(session, baseURL: targetURL, keychain: keychain, store: bearerTokens)
+      let connection = ServerConnection(baseURL: targetURL, auth: session)
+      do {
+        try await rest.validateConnection(connection)
+        await send(.switchProbeSucceeded(connection))
+      } catch {
+        let failure = ConnectionFailure(error, step: .sessionsProbe)
+        debugLog.note(ConnectionFailure.logType, failure.detail)
+        await send(.autoConnectFailed(connection, failure))
+      }
+    }
+    return .merge(
+      releaseSlot,
+      setBadge(state),
+      clearSurfaces(&state),
+      // Best-effort: stop the OLD server's pushes while away (its session stays valid
+      // server-side — the backup keeps working; landing re-registers). `unregisterPushOnLogout`
+      // also clears the device-token pref + prompt snooze; landing's setupPush re-saves.
+      unregisterPushOnLogout(connection: oldConnection),
+      teardownSlot(),
+      swap
+    )
   }
 
   /// Landing on a freshly built session list (launch probe, retry screen, manual login).
