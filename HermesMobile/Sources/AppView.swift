@@ -24,6 +24,14 @@ struct AppView: View {
       .sheet(item: $store.scope(state: \.reauth, action: \.reauth)) { reauthStore in
         ReauthView(store: reauthStore)
       }
+      // Multi-server: the server switcher sheet and the connect (add / sign-in) sheet.
+      // Attached at the ROOT (every branch), like the reauth sheet.
+      .sheet(item: $store.scope(state: \.serverSwitcher, action: \.serverSwitcher)) { switcherStore in
+        ServerSwitcherView(store: switcherStore)
+      }
+      .sheet(item: $store.scope(state: \.serverConnect, action: \.serverConnect)) { connectStore in
+        ServerConnectView(store: connectStore)
+      }
       // Observe lifecycle here (view stays thin) and dispatch into the reducer, which fans
       // foreground out to reconnect/re-hydrate + list refresh and background out to an
       // immediate snapshot/anchor flush. Behaviour is unit-tested via `scenePhaseChanged`.

@@ -76,12 +76,20 @@ struct SessionListView: View {
     }
     .refreshable { store.send(.pulledToRefresh) }
     .toolbar {
-      ToolbarItem(placement: .topBarLeading) {
+      ToolbarItemGroup(placement: .topBarLeading) {
         Button {
           store.send(.archivedButtonTapped)
         } label: {
           Label("Archived sessions", systemImage: "archivebox")
         }
+        // Multi-server: opens the server switcher sheet. Deliberately a neutral icon —
+        // the active server's identity lives in the sheet's rows (avatars + checkmark).
+        Button {
+          store.send(.serverSwitcherButtonTapped)
+        } label: {
+          Image(systemName: "server.rack")
+        }
+        .accessibilityLabel("Hermes servers")
       }
       if store.profilesSupported {
         ToolbarItem(placement: .principal) {
