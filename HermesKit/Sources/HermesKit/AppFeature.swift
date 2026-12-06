@@ -516,6 +516,11 @@ public struct AppFeature {
     Reduce { state, action in
       switch action {
       case .task:
+        // Multi-server: seed the saved-server directory from the legacy single-server pref
+        // the first time a post-upgrade launch runs. Prefs-only side effect — the probe
+        // routing below is untouched (and an empty directory stays empty with no legacy URL:
+        // a fresh install seeds through its first sign-in instead).
+        Self.seedServerRegistryIfNeeded(preferences: preferences)
         // Observe push taps for the whole app lifetime (a tap can arrive cold-launch or while
         // running) and deep-link them; the actual nav happens in `.pushTapped`.
         let tapObserver: Effect<Action> = .run { [push] send in

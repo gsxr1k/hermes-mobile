@@ -647,4 +647,26 @@ struct AppFeatureServerSwitchTests {
     #expect(fixture.keychain.loadSessionForAccount(fixture.ultra.keychainAccount, HTTPCookieStorage()) == nil)
     #expect(fixture.keychain.loadSessionForAccount(fixture.max.keychainAccount, HTTPCookieStorage()) == nil)
   }
+
+  // MARK: Launch seeding (Task 3.8)
+
+  @Test func launchSeedsDirectoryFromLegacyPrefBeforeProbing() async {
+    let prefs = PreferencesClient.inMemory()
+    prefs.saveServerURL("http://m5-max-jj.tail9d3f28.ts.net:9119")
+    let keychain = KeychainClient.inMemory()
+    try! keychain.saveSession(.token("tok"))
+    let store = TestStore(initialState: AppFeature.State()) {
+      AppFeature()
+    } withDependencies: {
+      $0.preferences = prefs
+      $0.keychain = keychain
+      $0.hermesREST.validateConnection = { @Sendable _ in }
+    }
+    store.exhaustivity = .off // observer streams; the contract is the seeding + landing
+    await store.send(.task)
+    await store.receive(\.autoConnectSucceeded)
+    await store.finish()
+    #expect(prefs.loadServers().count == 1)
+    #expect(prefs.loadActiveServerID() == prefs.loadServers().first?.id)
+  }
 }
