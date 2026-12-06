@@ -574,4 +574,77 @@ struct AppFeatureServerSwitchTests {
     await store.finish()
     #expect(fixture.prefs.loadServers().first { $0.id == "ultra" }?.name == "Studio")
   }
+
+  // MARK: Logout paths (Task 3.7)
+
+  @Test func logoutConfirmedWithTwoServersRemovesFailedAndSwitchesToOther() async {
+    let fixture = makeTwoServerFixture(maxHasBackup: true)
+    // Production state: Ultra's backup exists from the switch-away that led to Max's
+    // retry screen (the fixture only stores the slot for Ultra).
+    try! fixture.keychain.saveSessionForAccount(fixture.ultra.keychainAccount, .token("ultra-tok"))
+    let failed = ConnectionFailedFeature.State(connection: maxConnection, reason: .unauthorized)
+    let store = TestStore(
+      initialState: AppFeature.State(connectionFailed: failed)
+    ) {
+      AppFeature()
+    } withDependencies: {
+      $0.preferences = fixture.prefs
+      $0.keychain = fixture.keychain
+      $0.hermesREST.validateConnection = { @Sendable _ in }  // Ultra answers fine
+    }
+    await store.send(.connectionFailed(.delegate(.logoutConfirmed))) {
+      $0.connectionFailed = nil
+      $0.path = .init()
+      $0.liveChat = nil
+      $0.home = nil
+      $0.onboarding = .init()
+      $0.pendingPushTap = nil
+      $0.pendingPushTapServerURL = nil
+      $0.pendingLaunchIntent = nil
+      $0.pendingLaunchIntentServerURL = nil
+      $0.pendingApprovalSessionIDs = []
+      $0.pushFinishedSessionIDs = []
+      $0.autoConnecting = true // beginSwitch for Ultra is already running
+    }
+    await store.receive(\.switchProbeSucceeded) {
+      $0.autoConnecting = false
+      $0.home = SessionListFeature.State(connection: ultraConnection)
+    }
+    await store.finish()
+    // Max is gone; Ultra is active again.
+    #expect(fixture.prefs.loadServers().count == 1)
+    #expect(fixture.prefs.loadActiveServerID() == "ultra")
+    #expect(fixture.keychain.loadSessionForAccount(fixture.max.keychainAccount, HTTPCookieStorage()) == nil)
+  }
+
+  @Test func fullSignOutClearsTheServerDirectory() async {
+    let fixture = makeTwoServerFixture()
+    let store = TestStore(
+      initialState: AppFeature.State(home: SessionListFeature.State(connection: ultraConnection))
+    ) {
+      AppFeature()
+    } withDependencies: {
+      $0.preferences = fixture.prefs
+      $0.keychain = fixture.keychain
+    }
+    // Settings "Sign out" — SettingsFeature already cleared the slot + prefs synchronously;
+    // this handler owns the state teardown + the directory.
+    await store.send(.home(.delegate(.disconnect))) {
+      $0.path = .init()
+      $0.liveChat = nil
+      $0.home = nil
+      $0.onboarding = .init()
+      $0.pendingPushTap = nil
+      $0.pendingPushTapServerURL = nil
+      $0.pendingLaunchIntent = nil
+      $0.pendingLaunchIntentServerURL = nil
+      $0.pendingApprovalSessionIDs = []
+      $0.pushFinishedSessionIDs = []
+    }
+    await store.finish()
+    #expect(fixture.prefs.loadServers() == [])
+    #expect(fixture.prefs.loadActiveServerID() == nil)
+    #expect(fixture.keychain.loadSessionForAccount(fixture.ultra.keychainAccount, HTTPCookieStorage()) == nil)
+    #expect(fixture.keychain.loadSessionForAccount(fixture.max.keychainAccount, HTTPCookieStorage()) == nil)
+  }
 }

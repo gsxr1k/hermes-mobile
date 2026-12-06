@@ -625,11 +625,46 @@ public struct AppFeature {
         return fallBackToOnboarding(&state, connection: connection)
 
       case .connectionFailed(.delegate(.logoutConfirmed)):
+        // Multi-server: with 2+ saved servers, the retry screen's "Log Out" removes ONLY
+        // the failed server and switches to the first remaining one — a dead VPN or a downed
+        // agent must not nuke the whole directory. One server (or a URL matching no entry)
+        // keeps the full-wipe semantics below, untouched.
+        let failedConnection = state.connectionFailed?.connection
+        let servers = preferences.loadServers()
+        if servers.count > 1, let failedURL = failedConnection?.baseURL,
+          let failedIndex = servers.firstIndex(where: { saved in
+            saved.url.map { AppFeature.isSameServer($0, failedURL) } == true
+          }) {
+          var remaining = servers
+          let removed = remaining.remove(at: failedIndex)
+          preferences.saveServers(remaining)
+          try? keychain.deleteSessionForAccount(removed.keychainAccount)
+          preferences.clearActiveServerID()
+          let releaseSlot = releaseSlotDeviceResources(state)
+          bearerTokens.detachPersistence()
+          state.connectionFailed = nil
+          state.path = .init()
+          state.liveChat = nil
+          state.home = nil
+          state.onboarding = .init()
+          state.pendingPushTap = nil
+          state.pendingPushTapServerURL = nil
+          state.pendingLaunchIntent = nil
+          state.pendingLaunchIntentServerURL = nil
+          state.pendingApprovalSessionIDs = []
+          state.pushFinishedSessionIDs = []
+          state.serverSwitcher = nil
+          return .merge(
+            releaseSlot, setBadge(state), clearSurfaces(&state),
+            serverSideLogout(connection: failedConnection),
+            beginSwitch(toServerID: remaining[0].id, &state)
+          )
+        }
         // "Log Out" from the retry screen (confirmed): the user is abandoning the stored
         // session, so run the same logout as "Quit to start" (Keychain session + every pref)
         // and land on a *fresh* onboarding — nothing prefilled, there is no session left to
         // repair. The tap stash and the approval badge set die with the identity too.
-        let connection = state.connectionFailed?.connection
+        let connection = failedConnection
         let releaseSlot = releaseSlotDeviceResources(state)
         bearerTokens.detachPersistence() // BEFORE the delete — see `detachPersistence`
         try? keychain.deleteSession()
@@ -641,6 +676,7 @@ public struct AppFeature {
         preferences.clearLiveActivityPrefs()
         preferences.clearOwnedAgentUpdate(nil)
         preferences.clearOnboardingTipsDismissed() // the next sign-in shows the tips again (#136)
+        clearServerDirectory() // multi-server: every backup account + the directory die too
         debugLog.clear()
         state.connectionFailed = nil
         state.path = .init()
@@ -991,6 +1027,7 @@ public struct AppFeature {
         state.pendingLaunchIntentServerURL = nil
         state.pendingApprovalSessionIDs = []
         state.pushFinishedSessionIDs = []
+        clearServerDirectory() // multi-server: full sign-out wipes every backup + directory
         return .merge(
           releaseSlot, setBadge(state), clearSurfaces(&state),
           serverSideLogout(connection: connection), .cancel(id: CancelID.sessionRemovals)
@@ -1074,6 +1111,7 @@ public struct AppFeature {
         preferences.clearLiveActivityPrefs()
         preferences.clearOwnedAgentUpdate(nil)
         preferences.clearOnboardingTipsDismissed() // the next sign-in shows the tips again (#136)
+        clearServerDirectory() // multi-server: full sign-out wipes every backup + directory
         debugLog.clear()
         state.reauth = nil
         state.path = .init()
