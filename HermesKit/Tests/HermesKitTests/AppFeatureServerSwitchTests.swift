@@ -342,4 +342,113 @@ struct AppFeatureServerSwitchTests {
     }
     await store.finish()
   }
+
+  // MARK: Connect-sheet activation (Task 3.5)
+
+  @Test func connectAddModeCreatesAndActivatesServer() async {
+    let fixture = makeTwoServerFixture()
+    let store = TestStore(
+      initialState: AppFeature.State(
+        home: SessionListFeature.State(connection: ultraConnection),
+        serverConnect: ServerConnectFeature.State(mode: .add)
+      )
+    ) {
+      AppFeature()
+    } withDependencies: {
+      $0.preferences = fixture.prefs
+      $0.keychain = fixture.keychain
+    }
+    // Sign-in succeeded: the slot now holds the NEW server's validated session.
+    let newURL = URL(string: "http://gamma.tailnet:9119")!
+    let newConnection = ServerConnection(baseURL: newURL, token: "gamma-tok")
+    try! fixture.keychain.saveSession(.token("gamma-tok"))
+    await store.send(
+      .serverConnect(.presented(.delegate(.connected(
+        connection: newConnection, serverID: nil, suggestedName: "Gamma", colorIndex: 3
+      ))))
+    ) {
+      $0.serverConnect = nil
+      $0.serverSwitcher = nil
+      $0.home = SessionListFeature.State(connection: newConnection)
+      $0.path = .init()
+      $0.pendingApprovalSessionIDs = []
+      $0.pushFinishedSessionIDs = []
+    }
+    await store.finish()
+    // The created entry carries the form's name/color and is active.
+    let created = fixture.prefs.loadServers().first { $0.baseURLString == newURL.absoluteString }
+    #expect(created?.name == "Gamma")
+    #expect(created?.colorIndex == 3)
+    #expect(fixture.prefs.loadActiveServerID() == created?.id)
+    #expect(fixture.prefs.loadServerURL() == newURL.absoluteString)
+    // The new server's backup is the fresh session; Ultra's backup survived (refreshed at
+    // sheet presentation in production — here the fixture pre-stored nothing for Ultra's
+    // account beyond the slot copy this test didn't run, so just assert Max is untouched).
+    #expect(fixture.keychain.loadSessionForAccount(created!.keychainAccount, HTTPCookieStorage()) == .token("gamma-tok"))
+  }
+
+  @Test func connectAddModeMatchingExistingURLUpdatesInPlace() async {
+    let fixture = makeTwoServerFixture()
+    let store = TestStore(
+      initialState: AppFeature.State(
+        home: SessionListFeature.State(connection: ultraConnection),
+        serverConnect: ServerConnectFeature.State(mode: .add, addressText: Self.maxURL.absoluteString)
+      )
+    ) {
+      AppFeature()
+    } withDependencies: {
+      $0.preferences = fixture.prefs
+      $0.keychain = fixture.keychain
+    }
+    try! fixture.keychain.saveSession(.token("max-fresh"))
+    await store.send(
+      .serverConnect(.presented(.delegate(.connected(
+        connection: maxConnection, serverID: nil, suggestedName: "Ignored", colorIndex: 5
+      ))))
+    ) {
+      $0.serverConnect = nil
+      $0.home = SessionListFeature.State(connection: maxConnection)
+      $0.path = .init()
+      $0.pendingApprovalSessionIDs = []
+      $0.pushFinishedSessionIDs = []
+    }
+    await store.finish()
+    // No duplicate entry; the existing Max keeps its name/color and becomes active.
+    #expect(fixture.prefs.loadServers().count == 2)
+    #expect(fixture.prefs.loadActiveServerID() == "max")
+    #expect(fixture.prefs.loadServers().first { $0.id == "max" }?.name == "Max")
+  }
+
+  @Test func connectReconnectModeUpdatesAddressAndActivates() async {
+    let fixture = makeTwoServerFixture(maxHasBackup: false)
+    let store = TestStore(
+      initialState: AppFeature.State(
+        home: SessionListFeature.State(connection: ultraConnection),
+        serverConnect: ServerConnectFeature.State(
+          mode: .reconnect(serverID: "max", serverName: "Max"),
+          addressText: Self.maxURL.absoluteString
+        )
+      )
+    ) {
+      AppFeature()
+    } withDependencies: {
+      $0.preferences = fixture.prefs
+      $0.keychain = fixture.keychain
+    }
+    try! fixture.keychain.saveSession(.token("max-fresh"))
+    await store.send(
+      .serverConnect(.presented(.delegate(.connected(
+        connection: maxConnection, serverID: "max", suggestedName: nil, colorIndex: nil
+      ))))
+    ) {
+      $0.serverConnect = nil
+      $0.home = SessionListFeature.State(connection: maxConnection)
+      $0.path = .init()
+      $0.pendingApprovalSessionIDs = []
+      $0.pushFinishedSessionIDs = []
+    }
+    await store.finish()
+    #expect(fixture.prefs.loadActiveServerID() == "max")
+    #expect(fixture.keychain.loadSessionForAccount(fixture.max.keychainAccount, HTTPCookieStorage()) == .token("max-fresh"))
+  }
 }

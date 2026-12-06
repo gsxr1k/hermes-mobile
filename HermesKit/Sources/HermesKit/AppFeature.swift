@@ -831,6 +831,14 @@ public struct AppFeature {
         // a stashed cold-launch tap (#46).
         return landOnHome(&state, replaysLaunchAction: false)
 
+      case let .serverConnect(.presented(.delegate(.connected(connection, serverID, suggestedName, colorIndex)))):
+        state.serverConnect = nil
+        state.serverSwitcher = nil
+        return activateConnectedServer(
+          connection, serverID: serverID, suggestedName: suggestedName, colorIndex: colorIndex,
+          &state
+        )
+
       case .home(.delegate(.serverSwitcherTapped)):
         return presentServerSwitcher(&state)
 
@@ -2004,6 +2012,76 @@ public struct AppFeature {
     preferences.saveActiveServerID(server.id)
     preferences.saveServerURL(connection.baseURL.absoluteString)
     refreshServerBackup(server)
+  }
+
+  /// The connect sheet's success tail (add AND reconnect modes): tear the previous
+  /// server's UI down, upsert the directory entry, activate it, and land on its list.
+  ///
+  /// ORDERING TRAP: no backup of the PREVIOUS server runs here — sign-in already
+  /// overwrote the Keychain slot with the NEW server's session, so a slot→old-account copy
+  /// now would corrupt the old backup. The previous server's backup was refreshed when the
+  /// switcher sheet was presented / at `beginSwitch`. What runs here is the NEW server's
+  /// own backup refresh (the slot holds its freshly validated session).
+  private func activateConnectedServer(
+    _ connection: ServerConnection,
+    serverID: String?,
+    suggestedName: String?,
+    colorIndex: Int?,
+    _ state: inout State
+  ) -> Effect<Action> {
+    let releaseSlot = releaseSlotDeviceResources(state)
+    let oldConnection = state.home?.connection
+    bearerTokens.detachPersistence()
+    debugLog.clear()
+    state.home = nil
+    state.path = .init()
+    state.pendingPushTap = nil
+    state.pendingPushTapServerURL = nil
+    state.pendingLaunchIntent = nil
+    state.pendingLaunchIntentServerURL = nil
+    state.pendingApprovalSessionIDs = []
+    state.pushFinishedSessionIDs = []
+
+    var servers = preferences.loadServers()
+    var server: SavedServer
+    if let serverID, let index = servers.firstIndex(where: { $0.id == serverID }) {
+      // Reconnect mode: keep the entry (name, color, id) — the address may have been edited.
+      server = servers[index]
+      server.baseURLString = connection.baseURL.absoluteString
+      servers[index] = server
+    } else if let index = servers.firstIndex(where: { saved in
+      saved.url.map { AppFeature.isSameServer($0, connection.baseURL) } == true
+    }) {
+      // Add mode re-touching a known server: update in place, keep its identity.
+      server = servers[index]
+      server.baseURLString = connection.baseURL.absoluteString
+      servers[index] = server
+    } else {
+      let trimmed = suggestedName?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+      let created = SavedServer(
+        name: trimmed.isEmpty
+          ? SavedServer.defaultName(forHost: connection.baseURL.host ?? "") : trimmed,
+        baseURLString: connection.baseURL.absoluteString,
+        colorIndex: colorIndex ?? servers.count % SavedServer.paletteCount
+      )
+      servers.append(created)
+      server = created
+    }
+    preferences.saveServers(servers)
+    preferences.saveActiveServerID(server.id)
+    preferences.saveServerURL(connection.baseURL.absoluteString)
+    refreshServerBackup(server)
+
+    state.home = makeHomeState(connection: connection)
+    let landing = landOnHome(&state, replaysLaunchAction: false)
+    return .merge(
+      releaseSlot, setBadge(state), clearSurfaces(&state),
+      // Best-effort: stop the OLD server's pushes while away.
+      unregisterPushOnLogout(connection: oldConnection),
+      // No slot → nothing to tear down (a child action to a nil `ifLet` is an issue).
+      state.liveChat != nil ? teardownSlot() : .none,
+      landing
+    )
   }
 
   /// Delete every server's backup account and clear the directory — the directory half of
