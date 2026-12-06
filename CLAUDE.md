@@ -399,6 +399,31 @@ bullets below are the compressed rules.
   Add-profile is create-then-PUT-soul; selector capability-gated; no per-profile color.
   Profile comparison and the persisted capability verdict: `docs/architecture.md`.
 
+## Multi-server
+
+- Device-local **saved-server directory** (`PreferencesClient` `loadServers`/`saveServers`
+  + `loadActiveServerID`): `[SavedServer]` (id, name, baseURLString, colorIndex). The legacy
+  `hermes.server-url` pref stays the ACTIVE server's URL mirror — the launch probe and the
+  push/intent stash guards keep reading it. Seed-on-launch (`seedServerRegistryIfNeeded`)
+  migrates pre-multi-server installs; the Keychain slot is never moved.
+- The Keychain slot ("session-token") ALWAYS holds the ACTIVE server's live session — every
+  existing session write site is unchanged. Per-server BACKUPS live in `session-token-<id>`
+  accounts. ORDERING TRAP: sign-in overwrites the slot, so the previous server's backup is
+  refreshed BEFORE a sign-in sheet can replace it (switcher presentation / `beginSwitch`
+  step 1), the new server's only AFTER its sign-in succeeded (activation).
+- Switching = backup → mirror-pref write → teardown (same idioms as logout, minus the
+  clears) → slot swap → `validateConnection` with the LAUNCH routing reused verbatim
+  (`.switchProbeSucceeded` / `.autoConnectFailed` / `fallBackToOnboarding`). Any successful
+  sign-in activates its server (`activateServerForConnection` — URL match or create; side
+  effects only, so every landing handler's state assertions are unchanged).
+- The retry screen's "Log Out" with 2+ servers removes ONLY the failed server and switches
+  to the first remaining one; the full sign-out (three paths + last-server removal) runs
+  `clearServerDirectory()`.
+- UI: nav-bar `server.rack` button (SessionListView leading group) → `ServerSwitcherFeature`
+  sheet (avatars, checkmark, Rename…/Remove… via the bottom-action-sheet idiom) →
+  `ServerConnectFeature` sheet reusing `ServerStep`/`SignInStep` unchanged. Avatars:
+  `ServerAvatarPalette` (app target) indexed by `SavedServer.colorIndex` (mod 6).
+
 ## Testing (required for every change)
 
 - TCA reducers: `TestStore` + `@Dependency` overrides + `TestClock`. Event-reduction
