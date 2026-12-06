@@ -2067,7 +2067,7 @@ public struct AppFeature {
   /// the same server must not drop a legitimate replay. Default-port drift
   /// (`http://host` vs `http://host:80`) is accepted as a mismatch: both URLs come from
   /// the same persisted-string pipeline, so they only diverge across a genuine re-login.
-  private static func isSameServer(_ a: URL, _ b: URL) -> Bool {
+  static func isSameServer(_ a: URL, _ b: URL) -> Bool {
     a.scheme?.lowercased() == b.scheme?.lowercased()
       && a.host?.lowercased() == b.host?.lowercased()
       && a.port == b.port
