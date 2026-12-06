@@ -2229,6 +2229,30 @@ public struct AppFeature {
     }
   }
 
+  /// Seed the saved-server directory from the legacy single-server pref — the one-time
+  /// upgrade path for pre-multi-server installs. Prefs-only side effect (never touches
+  /// reducer state), idempotent: an existing directory or a missing legacy URL is a no-op,
+  /// so a fresh install stays directory-less until its first sign-in. The legacy Keychain
+  /// slot is NOT moved: it stays the seeded server's live session; its backup account is
+  /// created lazily on the first switch away.
+  static func seedServerRegistryIfNeeded(
+    preferences: PreferencesClient,
+    id: String = UUID().uuidString
+  ) -> SavedServer? {
+    guard preferences.loadServers().isEmpty,
+      let urlString = preferences.loadServerURL(),
+      let address = ServerAddress(urlString)
+    else { return nil }
+    let server = SavedServer(
+      id: id,
+      name: SavedServer.defaultName(forHost: address.host),
+      baseURLString: urlString
+    )
+    preferences.saveServers([server])
+    preferences.saveActiveServerID(server.id)
+    return server
+  }
+
   /// The server-side half of a logout, in the ONE order that works — shared by all three
   /// logout paths (`connectionFailed.logoutConfirmed`, `reauth.quit`, `.disconnect`) so they
   /// cannot drift apart.
